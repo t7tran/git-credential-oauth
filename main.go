@@ -208,6 +208,8 @@ func main() {
 		looksLikeGitHub := strings.HasPrefix(host, "github.") || strings.Contains(pairs["wwwauth[]"], `realm="GitHub"`)
 		urll := fmt.Sprintf("%s://%s", pairs["protocol"], host)
 		c, found := configByHost[host]
+		var callbackBinding string
+
 		if !found && strings.HasSuffix(host, ".googlesource.com") {
 			c = configByHost["android.googlesource.com"]
 		}
@@ -280,6 +282,10 @@ func main() {
 			if err == nil {
 				c.RedirectURL = strings.TrimSpace(string(bytes))
 			}
+			bytes, err = exec.Command(gitPath, "config", "--get-urlmatch", "credential.oauthCallbackBinding", urll).Output()
+			if err == nil {
+				callbackBinding = strings.TrimSpace(string(bytes))
+			}
 		}
 		if c.ClientID == "" || c.Endpoint.AuthURL == "" || c.Endpoint.TokenURL == "" {
 			if looksLikeGitLab {
@@ -323,7 +329,7 @@ func main() {
 			if device {
 				token, err = getDeviceToken(ctx, c)
 			} else {
-				token, err = getToken(ctx, c, authURLSuffix)
+				token, err = getToken(ctx, c, authURLSuffix, callbackBinding)
 			}
 			if err != nil {
 				log.Fatalln(err)
@@ -427,7 +433,7 @@ const template string = `<!DOCTYPE html>
 </body>
 </html>`
 
-func getToken(ctx context.Context, c oauth2.Config, authURLSuffix string) (*oauth2.Token, error) {
+func getToken(ctx context.Context, c oauth2.Config, authURLSuffix string, callbackBinding string) (*oauth2.Token, error) {
 	state := oauth2.GenerateVerifier()
 	queries := make(chan url.Values)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -443,7 +449,11 @@ func getToken(ctx context.Context, c oauth2.Config, authURLSuffix string) (*oaut
 		c.RedirectURL = server.URL
 	} else {
 		server = httptest.NewUnstartedServer(handler)
-		url, err := url.Parse(c.RedirectURL)
+		u := c.RedirectURL
+		if callbackBinding != "" {
+			u = callbackBinding
+		}
+		url, err := url.Parse(u)
 		if err != nil {
 			log.Fatalln(err)
 		}
@@ -468,11 +478,14 @@ func getToken(ctx context.Context, c oauth2.Config, authURLSuffix string) (*oaut
 		if verbose {
 			fmt.Fprintf(os.Stderr, "listening on %s", url.Host)
 		}
-		if url.Hostname() != origHostname {
-			// restore original hostname such as 'localhost'
-			url.Host = fmt.Sprintf("%s:%s", origHostname, url.Port())
+
+		if callbackBinding == "" {
+			if url.Hostname() != origHostname {
+				// restore original hostname such as 'localhost'
+				url.Host = fmt.Sprintf("%s:%s", origHostname, url.Port())
+			}
+			c.RedirectURL = url.String()
 		}
-		c.RedirectURL = url.String()
 	}
 	defer server.Close()
 	verifier := oauth2.GenerateVerifier()
